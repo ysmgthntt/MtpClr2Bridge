@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <PackageId>MtpClr2Bridge.XunitV1</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Microsoft.Testing.Platform bridge that runs xUnit 1.9.2 tests on CLR 2.0 (.NET Framework 3.5) via an out-of-process worker.</Description>
+    <PackageTags>testing;mtp;microsoft-testing-platform;xunit;net35;clr2</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128;NU5100</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="buildTransitive\**" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+
+  <Target Name="BuildBridgePayload" BeforeTargets="_GetPackageFiles">
+    <MSBuild Projects="..\MtpClr2Bridge.XunitV1.Host\MtpClr2Bridge.XunitV1.Host.csproj"
+             Properties="Configuration=$(Configuration)"
+             Targets="Build" />
+    <MSBuild Projects="..\MtpClr2Bridge.XunitV1.Worker\MtpClr2Bridge.XunitV1.Worker.csproj"
+             Properties="Configuration=$(Configuration);Platform=x86"
+             Targets="Build" />
+    <MSBuild Projects="..\MtpClr2Bridge.XunitV1.Worker\MtpClr2Bridge.XunitV1.Worker.csproj"
+             Properties="Configuration=$(Configuration);Platform=x64"
+             Targets="Build" />
+
+    <ItemGroup>
+      <_HostFiles Include="..\MtpClr2Bridge.XunitV1.Host\bin\$(Configuration)\net48\**"
+                  Exclude="..\MtpClr2Bridge.XunitV1.Host\bin\$(Configuration)\net48\**\*.pdb" />
+      <_WorkerX86Files Include="..\MtpClr2Bridge.XunitV1.Worker\bin\x86\$(Configuration)\net35\**"
+                       Exclude="..\MtpClr2Bridge.XunitV1.Worker\bin\x86\$(Configuration)\net35\**\*.pdb" />
+      <_WorkerX64Files Include="..\MtpClr2Bridge.XunitV1.Worker\bin\x64\$(Configuration)\net35\**"
+                       Exclude="..\MtpClr2Bridge.XunitV1.Worker\bin\x64\$(Configuration)\net35\**\*.pdb" />
+
+      <None Include="@(_HostFiles)" Pack="true" PackagePath="tools\host\%(RecursiveDir)%(Filename)%(Extension)" />
+      <None Include="@(_WorkerX86Files)" Pack="true" PackagePath="tools\worker\x86\%(RecursiveDir)%(Filename)%(Extension)" />
+      <None Include="@(_WorkerX64Files)" Pack="true" PackagePath="tools\worker\x64\%(RecursiveDir)%(Filename)%(Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>

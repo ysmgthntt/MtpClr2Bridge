@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.x'
+
+      - name: Verify CLR 2.0 availability
+        run: |
+          $x86 = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v2.0.50727\mscorwks.dll'
+          $x64 = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v2.0.50727\mscorwks.dll'
+          if (-not (Test-Path $x86)) { throw "Missing x86 CLR 2.0 runtime: $x86" }
+          if (-not (Test-Path $x64)) { throw "Missing x64 CLR 2.0 runtime: $x64" }
+          Write-Host "Verified CLR 2.0 runtimes:"
+          Write-Host "  x86: $x86"
+          Write-Host "  x64: $x64"
+
+      - name: Restore bridge projects
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path artifacts/packages -Force | Out-Null
+          dotnet restore src/MtpClr2Bridge.XunitV1.Protocol/MtpClr2Bridge.XunitV1.Protocol.csproj
+          dotnet restore src/MtpClr2Bridge.XunitV1.Worker/MtpClr2Bridge.XunitV1.Worker.csproj
+          dotnet restore src/MtpClr2Bridge.XunitV1.Host/MtpClr2Bridge.XunitV1.Host.csproj
+          dotnet restore src/MtpClr2Bridge.XunitV1/MtpClr2Bridge.XunitV1.csproj
+
+      - name: Pack MtpClr2Bridge.XunitV1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet pack src/MtpClr2Bridge.XunitV1/MtpClr2Bridge.XunitV1.csproj -c Release -o artifacts/packages
+
+      - name: Restore SampleTests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj --force-evaluate
+
+      - name: Verify code formatting
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet format MtpClr2Bridge.XunitV1.slnx --verify-no-changes --no-restore
+
+      - name: Run SampleTests (AnyCPU)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet test --project tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj
+
+      - name: Run SampleTests (x86)
+        env:
+          CLR2_BRIDGE_EXPECTED_ARCH: x86
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet test --project tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj -p:Platform=x86
+
+      - name: Run SampleTests (x64)
+        env:
+          CLR2_BRIDGE_EXPECTED_ARCH: x64
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet test --project tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj -p:Platform=x64
+
+      - name: Run SampleTests (--list-tests)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet test --project tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj --list-tests
+
+      - name: Run SampleTests (--filter-uid)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet test --project tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj -- --filter-uid "MtpClr2Bridge.XunitV1.SampleTests.Clr2RuntimeVerificationTests.RunsOnClr20"
+
+      - name: Verify direct .exe bootstrap execution
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = 'tests/MtpClr2Bridge.XunitV1.SampleTests/bin/Debug/net35/MtpClr2Bridge.XunitV1.SampleTests.exe'
+          if (-not (Test-Path $exe)) { throw "Expected test bootstrap executable not found: $exe" }
+          & $exe --list-tests
+          & $exe
+
+      - name: Upload NuGet packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-packages
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error

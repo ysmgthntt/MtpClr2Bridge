@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <IsTestProject Condition="'$(IsTestProject)' == ''">true</IsTestProject>
+    <IsTestingPlatformApplication Condition="'$(IsTestingPlatformApplication)' == ''">true</IsTestingPlatformApplication>
+    <TestingPlatformDotnetTestSupport Condition="'$(TestingPlatformDotnetTestSupport)' == ''">true</TestingPlatformDotnetTestSupport>
+    <MtpClr2BridgeEnabled Condition="'$(MtpClr2BridgeEnabled)' == ''">true</MtpClr2BridgeEnabled>
+    <MtpClr2BridgeGenerateEntryPoint Condition="'$(MtpClr2BridgeGenerateEntryPoint)' == ''">true</MtpClr2BridgeGenerateEntryPoint>
+    <OutputType Condition="'$(MtpClr2BridgeEnabled)' == 'true' and '$(MtpClr2BridgeGenerateEntryPoint)' != 'false'">Exe</OutputType>
+    <!-- Prevent Microsoft.NET.Sdk from inferring a default RuntimeIdentifier (e.g. win-x86/win-x64) that was not present during initial restore -->
+    <HasRuntimeOutput Condition="'$(HasRuntimeOutput)' == '' and '$(MtpClr2BridgeEnabled)' == 'true' and '$(MtpClr2BridgeGenerateEntryPoint)' != 'false'">false</HasRuntimeOutput>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MtpClr2BridgeEnabled)' == 'true'">
+    <ProjectCapability Include="TestContainer" />
+    <ProjectCapability Include="TestingPlatformServer" Condition="'$(DisableTestingPlatformServerCapability)' != 'true'" />
+  </ItemGroup>
+</Project>

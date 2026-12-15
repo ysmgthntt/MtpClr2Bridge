@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MtpClr2Bridge.XunitV1.Protocol/MtpClr2Bridge.XunitV1.Protocol.csproj" />
+    <Project Path="src/MtpClr2Bridge.XunitV1.Worker/MtpClr2Bridge.XunitV1.Worker.csproj" />
+    <Project Path="src/MtpClr2Bridge.XunitV1.Host/MtpClr2Bridge.XunitV1.Host.csproj" />
+    <Project Path="src/MtpClr2Bridge.XunitV1/MtpClr2Bridge.XunitV1.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj" />
+  </Folder>
+</Solution>
