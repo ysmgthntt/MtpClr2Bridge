@@ -12,7 +12,7 @@ on:
         type: string
         default: ''
       dry_run:
-        description: 'Build, pack, and test without creating a GitHub Release or pushing to NuGet.org'
+        description: 'Build, pack, test, and verify NuGet login without creating a GitHub Release or publishing to NuGet.org'
         required: false
         type: boolean
         default: true
@@ -149,8 +149,14 @@ jobs:
           path: artifacts/packages/*.nupkg
           if-no-files-found: error
 
+      - name: NuGet login (Trusted Publishing)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Create GitHub Release
-        if: steps.version.outputs.dry_run != 'true'
+        if: steps.version.outputs.dry_run == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
@@ -174,15 +180,8 @@ jobs:
 
           gh @ghArgs
 
-      - name: NuGet login (Trusted Publishing)
-        if: steps.version.outputs.dry_run != 'true'
-        id: nuget-login
-        uses: NuGet/login@v1
-        with:
-          user: ${{ secrets.NUGET_USER }}
-
       - name: Publish to NuGet.org
-        if: steps.version.outputs.dry_run != 'true'
+        if: steps.version.outputs.dry_run == 'false'
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
