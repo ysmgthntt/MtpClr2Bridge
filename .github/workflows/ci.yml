@@ -86,6 +86,27 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet test --project tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj -- --filter-uid "MtpClr2Bridge.XunitV1.SampleTests.Clr2RuntimeVerificationTests.RunsOnClr20"
 
+      - name: Verify class and method filters
+        timeout-minutes: 2
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $project = 'tests/MtpClr2Bridge.XunitV1.SampleTests/MtpClr2Bridge.XunitV1.SampleTests.csproj'
+          $type = 'MtpClr2Bridge.XunitV1.SampleTests.Clr2RuntimeVerificationTests'
+          dotnet test --project $project -- --filter-class $type --filter-method "$type.RunsOnClr20"
+          dotnet test --project $project -- --filter-class "*VerificationTests" --filter-method "*.RunsOnClr20"
+          $tests = dotnet test --project $project --list-tests -- --filter-method "$type.RunsOnClr20" "*.Basic*Passes"
+          $names = $tests.ForEach({ $_.Trim() }) | Where-Object { $_.StartsWith("$type.") }
+          if (@($names).Count -ne 2 -or "$type.RunsOnClr20" -notin $names -or "$type.BasicArithmeticPasses" -notin $names) {
+            throw "Unexpected filtered tests: $tests"
+          }
+          $exe = 'tests/MtpClr2Bridge.XunitV1.SampleTests/bin/Debug/net35/MtpClr2Bridge.XunitV1.SampleTests.exe'
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $exe --list-tests --filter-method "*.RunsOnClr2?"
+          if ($LASTEXITCODE -ne 8) { throw "Expected '?' to be literal, got exit code $LASTEXITCODE" }
+          & $exe --list-tests --filter-class Missing.Class
+          if ($LASTEXITCODE -ne 8) { throw "Expected no tests (exit code 8), got $LASTEXITCODE" }
+          exit 0
+
       - name: Verify direct .exe bootstrap execution
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

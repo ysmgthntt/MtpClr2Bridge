@@ -21,7 +21,7 @@ dotnet test / Visual Studio Test Explorer (MTP)
 - **Worker (`net35`, `x86` & `x64`)**: Runs xUnit tests on CLR 2.0 (`<supportedRuntime version="v2.0.50727" />`). Architecture is automatically selected from `PlatformTarget` / PE header (`x86` or `x64`).
 - **NuGet Packaging**: Ships binaries under `tools/` and MSBuild wiring under `buildTransitive/` (no `lib/` reference assemblies), allowing `net35` projects to reference it via standard `PackageReference`.
 - **Supported Runners**:
-  - **`dotnet test`** (AnyCPU, `x86`, and `x64`, including `--list-tests` and `--filter-uid`).
+  - **`dotnet test`** (AnyCPU, `x86`, and `x64`, including `--list-tests`, `--filter-uid`, `--filter-class`, and `--filter-method`).
   - **Visual Studio Test Explorer** via an auto-generated C# 3.0 `OutputType=Exe` bootstrap entry point that forwards MTP arguments to the `net48` host.
 
 ### Prerequisites
@@ -63,6 +63,18 @@ dotnet test --project path/to/YourTests.csproj
 dotnet test --project path/to/YourTests.csproj --list-tests
 dotnet test --project path/to/YourTests.csproj -p:Platform=x86
 dotnet test --project path/to/YourTests.csproj -p:Platform=x64
+```
+
+### Filtering by class or method
+
+Filters match the entire fully qualified name, ignoring case. Use `*` to match zero or more characters, including dots. All other characters, including `?`, are literal. Multiple names after one option match any of those names. When combining options, a test must match all filters. Selecting a theory runs all its data rows.
+
+```powershell
+dotnet test --project path/to/YourTests.csproj -- --filter-class Example.MathTests
+dotnet test --project path/to/YourTests.csproj -- --filter-method Example.MathTests.Add Example.MathTests.Subtract
+dotnet test --project path/to/YourTests.csproj --list-tests -- --filter-class Example.MathTests Example.TextTests
+dotnet test --project path/to/YourTests.csproj -- --filter-class "*MathTests"
+dotnet test --project path/to/YourTests.csproj -- --filter-method "*.Add"
 ```
 
 ### Debugging tests

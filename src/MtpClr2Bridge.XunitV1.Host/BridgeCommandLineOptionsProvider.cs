@@ -9,6 +9,8 @@ namespace MtpClr2Bridge.XunitV1.Host;
 
 internal sealed class BridgeCommandLineOptionsProvider : ICommandLineOptionsProvider
 {
+    internal const string ClassOptionName = "filter-class";
+    internal const string MethodOptionName = "filter-method";
     public const string TargetOptionName = "xunit1-target";
     public const string ArchOptionName = "xunit1-arch";
     public const string WorkerDirOptionName = "xunit1-worker-dir";
@@ -29,6 +31,16 @@ internal sealed class BridgeCommandLineOptionsProvider : ICommandLineOptionsProv
     {
         return
         [
+            new CommandLineOption(
+                ClassOptionName,
+                "Run tests in one or more fully qualified test classes. Use '*' to match zero or more characters.",
+                ArgumentArity.OneOrMore,
+                isHidden: false),
+            new CommandLineOption(
+                MethodOptionName,
+                "Run one or more fully qualified test methods. Use '*' to match zero or more characters.",
+                ArgumentArity.OneOrMore,
+                isHidden: false),
             new CommandLineOption(
                 TargetOptionName,
                 "Path to the net35 xUnit 1.x test assembly.",

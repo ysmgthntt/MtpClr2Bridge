@@ -127,7 +127,8 @@ internal static class Program
         {
             string? configPath = ResolveConfigPath(request.AssemblyPath, request.ConfigPath);
             using ExecutorWrapper wrapper = new ExecutorWrapper(request.AssemblyPath, configPath, shadowCopy: false);
-            using TestAssembly testAssembly = TestAssemblyBuilder.Build(wrapper);
+            // TestAssembly.Dispose also disposes the wrapper. Keep a single owner even if Build fails.
+            TestAssembly testAssembly = TestAssemblyBuilder.Build(wrapper);
 
             foreach (TestMethod method in testAssembly.EnumerateTestMethods())
             {
@@ -174,7 +175,8 @@ internal static class Program
         {
             string? configPath = ResolveConfigPath(request.AssemblyPath, request.ConfigPath);
             using ExecutorWrapper wrapper = new ExecutorWrapper(request.AssemblyPath, configPath, shadowCopy: false);
-            using TestAssembly testAssembly = TestAssemblyBuilder.Build(wrapper);
+            // TestAssembly.Dispose also disposes the wrapper. Keep a single owner even if Build fails.
+            TestAssembly testAssembly = TestAssemblyBuilder.Build(wrapper);
 
             List<TestMethod> methodsToRun = SelectMethods(testAssembly, request.SelectedTestIds);
             if (methodsToRun.Count == 0)

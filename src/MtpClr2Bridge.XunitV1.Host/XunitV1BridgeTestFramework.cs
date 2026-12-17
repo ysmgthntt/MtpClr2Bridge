@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Testing.Platform.Capabilities.TestFramework;
@@ -26,6 +27,8 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
     private readonly ICommandLineOptions _commandLineOptions;
     private readonly Dictionary<string, IList<TestTrait>> _discoveredTraits = new Dictionary<string, IList<TestTrait>>(StringComparer.Ordinal);
     private readonly HashSet<string> _announcedNodeUids = new HashSet<string>(StringComparer.Ordinal);
+    private readonly NameFilter? _classes;
+    private readonly NameFilter? _methods;
     private WorkerSession? _workerSession;
     private TestMethodMetadataResolver _metadataResolver = TestMethodMetadataResolver.Empty;
     private string? _targetAssemblyPath;
@@ -36,6 +39,15 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
     {
         _capabilities = capabilities;
         _commandLineOptions = serviceProvider.GetCommandLineOptions();
+        _classes = GetNameFilter(BridgeCommandLineOptionsProvider.ClassOptionName);
+        _methods = GetNameFilter(BridgeCommandLineOptionsProvider.MethodOptionName);
+
+        NameFilter? GetNameFilter(string optionName)
+        {
+            return _commandLineOptions.TryGetOptionArgumentList(optionName, out string[]? names)
+                ? new NameFilter(names)
+                : null;
+        }
     }
 
     public string Uid => "MtpClr2Bridge.XunitV1";
@@ -222,7 +234,7 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
 
             switch (message)
             {
-                case TestDiscoveredMessage discovered:
+                case TestDiscoveredMessage discovered when MatchesName(discovered):
                     _discoveredTraits[discovered.Id] = discovered.Traits;
                     _announcedNodeUids.Add(discovered.Id);
                     TestNode node = CreateDiscoveredNode(discovered, assemblyFullName);
@@ -482,6 +494,12 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
         }
     }
 
+    private bool MatchesName(TestDiscoveredMessage test)
+    {
+        return (_classes == null || _classes.Matches(test.TypeName))
+            && (_methods == null || _methods.Matches(test.Id));
+    }
+
     private async Task<(bool HasFilter, List<string> SelectedIds)> ResolveSelectedTestIdsAsync(
         ITestExecutionFilter? filter,
         WorkerSession workerSession,
@@ -492,61 +510,88 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
         CancellationToken cancellationToken)
     {
         List<string> selected = new List<string>();
-        if (filter == null || filter is NopFilter)
+        bool hasNames = _classes != null || _methods != null;
+        HashSet<string>? requestedIds = null;
+        if (filter is TestNodeUidListFilter uidListFilter)
+        {
+            if (hasNames)
+            {
+                requestedIds = new HashSet<string>(StringComparer.Ordinal);
+            }
+
+            foreach (TestNodeUid uid in uidListFilter.TestNodeUids)
+            {
+                if (requestedIds == null)
+                {
+                    selected.Add(uid.Value);
+                }
+                else
+                {
+                    int index = uid.Value.IndexOf('#');
+                    requestedIds.Add(index > 0 ? uid.Value.Substring(0, index) : uid.Value);
+                }
+            }
+
+            if (!hasNames)
+            {
+                return (true, selected);
+            }
+        }
+
+#pragma warning disable TPEXP
+        if (!hasNames && filter is not TreeNodeFilter)
         {
             return (false, selected);
         }
 
-        if (filter is TestNodeUidListFilter uidListFilter)
+        workerSession.FrameStream.WriteMessage(new DiscoverRequestMessage(targetAssemblyPath, configPath));
+        while (true)
         {
-            foreach (TestNodeUid uid in uidListFilter.TestNodeUids)
+            cancellationToken.ThrowIfCancellationRequested();
+            BridgeMessage? message = await Task.Run(() => workerSession.FrameStream.ReadMessage(), cancellationToken).ConfigureAwait(false);
+            if (message == null)
             {
-                selected.Add(uid.Value);
+                throw new EndOfStreamException("CLR 2.0 worker disconnected unexpectedly while filtering tests.");
             }
 
-            return (true, selected);
-        }
-
-#pragma warning disable TPEXP
-        if (filter is TreeNodeFilter treeFilter)
-        {
-            workerSession.FrameStream.WriteMessage(new DiscoverRequestMessage(targetAssemblyPath, configPath));
-            while (true)
+            switch (message)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                BridgeMessage? message = await Task.Run(() => workerSession.FrameStream.ReadMessage(), cancellationToken).ConfigureAwait(false);
-                if (message == null)
-                {
-                    throw new EndOfStreamException("CLR 2.0 worker disconnected unexpectedly while filtering tests.");
-                }
-
-                switch (message)
-                {
-                    case TestDiscoveredMessage discovered:
-                        _discoveredTraits[discovered.Id] = discovered.Traits;
-                        (string namespaceName, string className) = SplitTypeName(discovered.TypeName);
-                        string filterPath = $"/{assemblySimpleName}/{namespaceName}/{className}/{discovered.MethodName}";
-                        PropertyBag properties = new PropertyBag(BuildMetadataProperties(assemblyFullName, discovered.TypeName, discovered.MethodName, discovered.Traits).ToArray());
-                        if (treeFilter.MatchesFilter(filterPath, properties))
-                        {
-                            selected.Add(discovered.Id);
-                        }
-
+                case TestDiscoveredMessage discovered when MatchesName(discovered):
+                    _discoveredTraits[discovered.Id] = discovered.Traits;
+                    if (requestedIds != null && !requestedIds.Contains(discovered.Id))
+                    {
                         break;
+                    }
 
-                    case DiscoveryCompletedMessage completed:
-                        if (!string.IsNullOrEmpty(completed.ErrorMessage))
-                        {
-                            throw new InvalidOperationException("xUnit 1.x discovery failed: " + completed.ErrorMessage);
-                        }
+                    if (filter is not TreeNodeFilter treeFilter)
+                    {
+                        selected.Add(discovered.Id);
+                        break;
+                    }
 
-                        return (true, selected);
-                }
+                    (string namespaceName, string className) = SplitTypeName(discovered.TypeName);
+                    string filterPath = $"/{assemblySimpleName}/{namespaceName}/{className}/{discovered.MethodName}";
+                    PropertyBag properties = new PropertyBag(BuildMetadataProperties(assemblyFullName, discovered.TypeName, discovered.MethodName, discovered.Traits).ToArray());
+                    if (treeFilter.MatchesFilter(filterPath, properties))
+                    {
+                        selected.Add(discovered.Id);
+                    }
+
+                    break;
+
+                case ErrorMessage error:
+                    throw new InvalidOperationException(error.Message);
+
+                case DiscoveryCompletedMessage completed:
+                    if (!string.IsNullOrEmpty(completed.ErrorMessage))
+                    {
+                        throw new InvalidOperationException("xUnit 1.x discovery failed: " + completed.ErrorMessage);
+                    }
+
+                    return (true, selected);
             }
         }
 #pragma warning restore TPEXP
-
-        return (false, selected);
     }
 
     private List<IProperty> BuildMetadataProperties(
@@ -627,5 +672,47 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
         }
 
         public override string? StackTrace => _remoteStackTrace;
+    }
+
+    private sealed class NameFilter
+    {
+        private readonly HashSet<string> _exactNames = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<Regex> _patterns = [];
+
+        internal NameFilter(string[] names)
+        {
+            foreach (string name in names)
+            {
+                if (name.IndexOf('*') < 0)
+                {
+                    _exactNames.Add(name);
+                    continue;
+                }
+
+                string pattern = Regex.Escape(name).Replace(@"\*", ".*");
+                _patterns.Add(new Regex(
+                    $@"\A{pattern}\z",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline,
+                    TimeSpan.FromSeconds(1)));
+            }
+        }
+
+        internal bool Matches(string name)
+        {
+            if (_exactNames.Contains(name))
+            {
+                return true;
+            }
+
+            foreach (Regex pattern in _patterns)
+            {
+                if (pattern.IsMatch(name))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }
