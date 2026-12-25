@@ -105,6 +105,19 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet pack src/MtpClr2Bridge.XunitV1/MtpClr2Bridge.XunitV1.csproj -c Release -p:Version=$env:PACKAGE_VERSION -o artifacts/packages
 
+      - name: Verify third-party notices in package
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $package = Get-Item "artifacts/packages/MtpClr2Bridge.XunitV1.$env:PACKAGE_VERSION.nupkg"
+          $archive = [IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+            if (-not $archive.GetEntry('THIRD-PARTY-NOTICES.txt')) { throw 'THIRD-PARTY-NOTICES.txt is missing from the package' }
+          }
+          finally {
+            $archive.Dispose()
+          }
+
       - name: Restore SampleTests against packed version
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}

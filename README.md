@@ -89,4 +89,4 @@ See [docs/roadmap.md](docs/roadmap.md) for deferred features such as bundled MTP
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details. The licenses of the libraries bundled in the NuGet package are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
