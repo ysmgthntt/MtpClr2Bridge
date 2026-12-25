@@ -197,6 +197,11 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
                     throw new NotSupportedException($"Unsupported execution request: {context.Request.GetType().FullName}");
             }
         }
+        catch (Exception ex) when (!context.CancellationToken.IsCancellationRequested)
+        {
+            // An exception that leaves this method ends the host without a readable message, so report it as an error node.
+            await PublishErrorAsync(context, context.Request.Session.SessionUid, "The test request could not be completed.", ex.Message, ex.StackTrace).ConfigureAwait(false);
+        }
         finally
         {
             context.Complete();
@@ -221,15 +226,14 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
         string assemblyFullName,
         string? configPath)
     {
-        workerSession.FrameStream.WriteMessage(new DiscoverRequestMessage(targetAssemblyPath, configPath));
+        workerSession.WriteMessage(new DiscoverRequestMessage(targetAssemblyPath, configPath));
 
         while (true)
         {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            BridgeMessage? message = await Task.Run(() => workerSession.FrameStream.ReadMessage(), context.CancellationToken).ConfigureAwait(false);
+            BridgeMessage? message = await workerSession.ReadMessageAsync(context.CancellationToken).ConfigureAwait(false);
             if (message == null)
             {
-                throw new EndOfStreamException("CLR 2.0 worker disconnected unexpectedly during discovery. " + workerSession.GetStderr());
+                throw new EndOfStreamException("CLR 2.0 worker disconnected unexpectedly during discovery. " + workerSession.DescribeExit());
             }
 
             switch (message)
@@ -297,45 +301,43 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
             return;
         }
 
+        TestStartingMessage? runningTest = null;
         Dictionary<string, DateTimeOffset> startTimes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        workerSession.FrameStream.WriteMessage(new RunRequestMessage(targetAssemblyPath, configPath, selectedTestIds));
+        workerSession.WriteMessage(new RunRequestMessage(targetAssemblyPath, configPath, selectedTestIds));
 
         while (true)
         {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            BridgeMessage? message = await Task.Run(() => workerSession.FrameStream.ReadMessage(), context.CancellationToken).ConfigureAwait(false);
+            BridgeMessage? message = await workerSession.ReadMessageAsync(context.CancellationToken).ConfigureAwait(false);
             if (message == null)
             {
-                throw new EndOfStreamException("CLR 2.0 worker disconnected unexpectedly during test execution. " + workerSession.GetStderr());
+                await PublishCrashAsync(runningTest, workerSession.DescribeExit()).ConfigureAwait(false);
+                return;
             }
 
             switch (message)
             {
                 case TestStartingMessage starting:
                     startTimes[starting.Id] = DateTimeOffset.UtcNow;
+                    runningTest = starting;
                     break;
 
                 case TestPassedMessage passed:
+                    runningTest = null;
                     await PublishPassedAsync(context, sessionUid, passed, startTimes).ConfigureAwait(false);
                     break;
 
                 case TestFailedMessage failed:
+                    runningTest = null;
                     await PublishFailedAsync(context, sessionUid, failed, startTimes).ConfigureAwait(false);
                     break;
 
                 case TestSkippedMessage skipped:
+                    runningTest = null;
                     await PublishSkippedAsync(context, sessionUid, skipped).ConfigureAwait(false);
                     break;
 
                 case ErrorMessage error:
-                    TestNode errorNode = new TestNode
-                    {
-                        Uid = new TestNodeUid("error:" + Guid.NewGuid().ToString("N")),
-                        DisplayName = error.Message,
-                        Properties = new PropertyBag(new ErrorTestNodeStateProperty(
-                            new RemoteTestFailureException(error.Message, error.Details))),
-                    };
-                    await context.MessageBus.PublishAsync(this, new TestNodeUpdateMessage(sessionUid, errorNode)).ConfigureAwait(false);
+                    await PublishErrorAsync(context, sessionUid, error.Message, error.Message, error.Details).ConfigureAwait(false);
                     break;
 
                 case RunCompletedMessage completed:
@@ -440,6 +442,37 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
             await requestContext.MessageBus.PublishAsync(this, new TestNodeUpdateMessage(uid, node)).ConfigureAwait(false);
         }
 
+        async Task PublishCrashAsync(TestStartingMessage? crashed, string exitDescription)
+        {
+            const string Summary = "The test process exited unexpectedly. Any remaining tests were not run.";
+            string message = Summary + Environment.NewLine + exitDescription;
+            if (crashed == null)
+            {
+                await PublishErrorAsync(context, sessionUid, Summary, message, details: null).ConfigureAwait(false);
+                return;
+            }
+
+            string displayName = string.IsNullOrEmpty(crashed.DisplayName) ? crashed.Id : crashed.DisplayName;
+            List<IProperty> metadata = BuildMetadataProperties(assemblyFullName, crashed.TypeName, crashed.MethodName, FindTraits(crashed.Id));
+            await EnsureDiscoveredAsync(context, sessionUid, crashed.Id, displayName, metadata).ConfigureAwait(false);
+
+            double elapsedSeconds = (DateTimeOffset.UtcNow - startTimes[crashed.Id]).TotalSeconds;
+            List<IProperty> properties = new List<IProperty>(metadata.Count + 2)
+            {
+                new ErrorTestNodeStateProperty(new RemoteTestFailureException(message, remoteStackTrace: null)),
+                CreateTimingProperty(crashed.Id, elapsedSeconds, startTimes),
+            };
+            properties.AddRange(metadata);
+
+            TestNode node = new TestNode
+            {
+                Uid = new TestNodeUid(crashed.Id),
+                DisplayName = displayName,
+                Properties = new PropertyBag(properties.ToArray()),
+            };
+            await context.MessageBus.PublishAsync(this, new TestNodeUpdateMessage(sessionUid, node)).ConfigureAwait(false);
+        }
+
         async Task EnsureDiscoveredAsync(
             ExecuteRequestContext requestContext,
             SessionUid uid,
@@ -494,6 +527,17 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
         }
     }
 
+    private Task PublishErrorAsync(ExecuteRequestContext context, SessionUid sessionUid, string displayName, string message, string? details)
+    {
+        TestNode node = new TestNode
+        {
+            Uid = new TestNodeUid("error:" + Guid.NewGuid().ToString("N")),
+            DisplayName = displayName,
+            Properties = new PropertyBag(new ErrorTestNodeStateProperty(new RemoteTestFailureException(message, details))),
+        };
+        return context.MessageBus.PublishAsync(this, new TestNodeUpdateMessage(sessionUid, node));
+    }
+
     private bool MatchesName(TestDiscoveredMessage test)
     {
         return (_classes == null || _classes.Matches(test.TypeName))
@@ -544,14 +588,13 @@ internal sealed class XunitV1BridgeTestFramework : ITestFramework, IDataProducer
             return (false, selected);
         }
 
-        workerSession.FrameStream.WriteMessage(new DiscoverRequestMessage(targetAssemblyPath, configPath));
+        workerSession.WriteMessage(new DiscoverRequestMessage(targetAssemblyPath, configPath));
         while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            BridgeMessage? message = await Task.Run(() => workerSession.FrameStream.ReadMessage(), cancellationToken).ConfigureAwait(false);
+            BridgeMessage? message = await workerSession.ReadMessageAsync(cancellationToken).ConfigureAwait(false);
             if (message == null)
             {
-                throw new EndOfStreamException("CLR 2.0 worker disconnected unexpectedly while filtering tests.");
+                throw new EndOfStreamException("CLR 2.0 worker disconnected unexpectedly while filtering tests. " + workerSession.DescribeExit());
             }
 
             switch (message)

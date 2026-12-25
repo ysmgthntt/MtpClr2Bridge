@@ -1,7 +1,9 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,21 +14,22 @@ namespace MtpClr2Bridge.XunitV1.Host;
 internal sealed class WorkerSession : IDisposable
 {
     private const int WorkerConnectTimeoutMs = 30_000;
+    private const int WorkerExitTimeoutMs = 2_000;
 
     private readonly NamedPipeServerStream _pipeServer;
+    private readonly BridgeFrameStream _frameStream;
     private readonly Process? _workerProcess;
     private readonly StringBuilder _stderrBuffer = new StringBuilder();
     private readonly object _stderrLock = new object();
+    private readonly TaskCompletionSource<bool> _stderrClosed = new TaskCompletionSource<bool>();
     private bool _disposed;
 
-    private WorkerSession(NamedPipeServerStream pipeServer, Process? workerProcess, BridgeFrameStream frameStream)
+    private WorkerSession(NamedPipeServerStream pipeServer, Process? workerProcess)
     {
         _pipeServer = pipeServer;
+        _frameStream = new BridgeFrameStream(pipeServer);
         _workerProcess = workerProcess;
-        FrameStream = frameStream;
     }
-
-    public BridgeFrameStream FrameStream { get; }
 
     public static async Task<WorkerSession> StartAsync(string workerExePath, string workingDirectory, CancellationToken cancellationToken)
     {
@@ -41,30 +44,36 @@ internal sealed class WorkerSession : IDisposable
             PipeDirection.InOut,
             maxNumberOfServerInstances: 1,
             PipeTransmissionMode.Byte,
-            PipeOptions.None);
+            PipeOptions.Asynchronous);
 
+        using Process hostProcess = Process.GetCurrentProcess();
         ProcessStartInfo startInfo = new ProcessStartInfo
         {
             FileName = workerExePath,
-            Arguments = "--pipe " + pipeName,
+            Arguments = $"--pipe {pipeName} --host-pid {hostProcess.Id}",
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardError = true,
             RedirectStandardOutput = true,
+            // The worker gets its own console, which uses the OEM code page regardless of the host console.
+            StandardErrorEncoding = Encoding.GetEncoding(GetOEMCP()),
         };
 
         Process workerProcess = new Process { StartInfo = startInfo };
-        WorkerSession session = new WorkerSession(pipeServer, workerProcess, new BridgeFrameStream(pipeServer));
+        WorkerSession session = new WorkerSession(pipeServer, workerProcess);
 
         workerProcess.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data != null)
+            if (e.Data == null)
             {
-                lock (session._stderrLock)
-                {
-                    session._stderrBuffer.AppendLine(e.Data);
-                }
+                session._stderrClosed.TrySetResult(true);
+                return;
+            }
+
+            lock (session._stderrLock)
+            {
+                session._stderrBuffer.AppendLine(e.Data);
             }
         };
 
@@ -117,12 +126,15 @@ internal sealed class WorkerSession : IDisposable
             session.Dispose();
             throw;
         }
+
+        [DllImport("kernel32.dll")]
+        static extern int GetOEMCP();
     }
 
     public static async Task<WorkerSession> ConnectExternalAsync(string pipeName, CancellationToken cancellationToken)
     {
         NamedPipeServerStream pipeServer = new NamedPipeServerStream(
-            pipeName, PipeDirection.InOut, maxNumberOfServerInstances: 1, PipeTransmissionMode.Byte, PipeOptions.None);
+            pipeName, PipeDirection.InOut, maxNumberOfServerInstances: 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         try
         {
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -135,7 +147,7 @@ internal sealed class WorkerSession : IDisposable
             }
 
             await connection.ConfigureAwait(false);
-            return new WorkerSession(pipeServer, null, new BridgeFrameStream(pipeServer));
+            return new WorkerSession(pipeServer, workerProcess: null);
         }
         catch
         {
@@ -144,13 +156,66 @@ internal sealed class WorkerSession : IDisposable
         }
     }
 
-    public string GetStderr()
+    public void WriteMessage(BridgeMessage message) => _frameStream.WriteMessage(message);
+
+    /// <summary>
+    /// Reads the next message, or returns <see langword="null"/> if the worker has disconnected.
+    /// Cancellation ends the worker process, because a running test cannot be interrupted in any other way.
+    /// </summary>
+    public async Task<BridgeMessage?> ReadMessageAsync(CancellationToken cancellationToken)
     {
-        if (_workerProcess == null)
+        using CancellationTokenRegistration registration = cancellationToken.Register(Abort);
+        BridgeMessage? message = await Task.Run(ReadMessage).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return message;
+
+        BridgeMessage? ReadMessage()
         {
-            return string.Empty;
+            try
+            {
+                return _frameStream.ReadMessage();
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                return null;
+            }
         }
 
+        void Abort()
+        {
+            try
+            {
+                _workerProcess?.Kill();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+            {
+                // The worker has already exited.
+            }
+
+            // Closing the pipe also releases the pending read when the worker runs in an external process.
+            _pipeServer.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Describes how a disconnected worker ended, including its exit code and standard error when available.
+    /// </summary>
+    public string DescribeExit()
+    {
+        string status = "The worker closed the connection.";
+        if (_workerProcess != null && _workerProcess.WaitForExit(WorkerExitTimeoutMs))
+        {
+            // A child process started by a test can keep stderr open, so do not wait for it indefinitely.
+            _stderrClosed.Task.Wait(WorkerExitTimeoutMs);
+            int exitCode = _workerProcess.ExitCode;
+            status = $"Exit code: {exitCode} (0x{exitCode:X8})";
+        }
+
+        return (status + Environment.NewLine + GetStderr()).TrimEnd();
+    }
+
+    private string GetStderr()
+    {
         lock (_stderrLock)
         {
             return _stderrBuffer.ToString();
@@ -193,7 +258,7 @@ internal sealed class WorkerSession : IDisposable
 
         try
         {
-            if (!_workerProcess.HasExited && !_workerProcess.WaitForExit(2000))
+            if (!_workerProcess.HasExited && !_workerProcess.WaitForExit(WorkerExitTimeoutMs))
             {
                 _workerProcess.Kill();
             }

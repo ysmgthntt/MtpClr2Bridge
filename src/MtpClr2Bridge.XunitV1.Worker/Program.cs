@@ -13,6 +13,7 @@ public static class InProcessWorkerEntryPoint
 {
     public static void Run(string pipeName, Process hostProcess)
     {
+        using HostWatcher hostWatcher = new HostWatcher(hostProcess);
         while (!hostProcess.HasExited)
         {
             using NamedPipeClientStream pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
@@ -48,15 +49,17 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        string? pipeName = ParsePipeName(args);
-        if (string.IsNullOrEmpty(pipeName))
+        string? pipeName = ParseOption(args, "--pipe");
+        if (string.IsNullOrEmpty(pipeName) || !int.TryParse(ParseOption(args, "--host-pid"), out int hostProcessId))
         {
-            Console.Error.WriteLine("Usage: MtpClr2Bridge.XunitV1.Worker --pipe <pipe-name>");
+            Console.Error.WriteLine("Usage: MtpClr2Bridge.XunitV1.Worker --pipe <pipe-name> --host-pid <process-id>");
             return 2;
         }
 
         try
         {
+            using Process hostProcess = Process.GetProcessById(hostProcessId);
+            using HostWatcher hostWatcher = new HostWatcher(hostProcess);
             using NamedPipeClientStream pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
             pipe.Connect(PipeConnectTimeoutMs);
 
@@ -70,11 +73,11 @@ internal static class Program
             return 1;
         }
 
-        static string? ParsePipeName(string[] commandArgs)
+        static string? ParseOption(string[] commandArgs, string name)
         {
             for (int i = 0; i < commandArgs.Length - 1; i++)
             {
-                if (string.Equals(commandArgs[i], "--pipe", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(commandArgs[i], name, StringComparison.OrdinalIgnoreCase))
                 {
                     return commandArgs[i + 1];
                 }
@@ -299,7 +302,8 @@ internal static class Program
 
         public bool TestStart(TestMethod testMethod)
         {
-            string id = BuildTestId(testMethod);
+            _reportedResultCounts.TryGetValue(testMethod, out int resultIndex);
+            string id = BuildResultId(BuildTestId(testMethod), resultIndex);
             string typeName = testMethod.TestClass.TypeName;
             string methodName = testMethod.MethodName;
             string displayName = string.IsNullOrEmpty(testMethod.DisplayName) ? id : testMethod.DisplayName;
@@ -320,9 +324,7 @@ internal static class Program
             for (int i = alreadyReported; i < currentCount; i++)
             {
                 TestResult result = testMethod.RunResults[i];
-                string resultId = i == 0
-                    ? baseId
-                    : baseId + "#" + i;
+                string resultId = BuildResultId(baseId, i);
                 string displayName = !string.IsNullOrEmpty(result.DisplayName)
                     ? result.DisplayName
                     : (!string.IsNullOrEmpty(testMethod.DisplayName) ? testMethod.DisplayName : resultId);
@@ -370,6 +372,11 @@ internal static class Program
 
             _reportedResultCounts[testMethod] = currentCount;
             return true;
+        }
+
+        private static string BuildResultId(string baseId, int index)
+        {
+            return index == 0 ? baseId : baseId + "#" + index;
         }
     }
 }

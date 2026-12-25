@@ -155,6 +155,10 @@ jobs:
           & $exe --list-tests
           & $exe
 
+      - name: Verify worker crash reporting and cancellation
+        timeout-minutes: 3
+        run: ./tests/verify-worker-lifetime.ps1 -Exe tests/MtpClr2Bridge.XunitV1.SampleTests/bin/Debug/net35/MtpClr2Bridge.XunitV1.SampleTests.exe
+
       - name: Upload NuGet packages
         uses: actions/upload-artifact@v7
         with:
